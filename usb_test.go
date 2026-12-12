@@ -130,8 +130,13 @@ func TestLookupAndACL(t *testing.T) {
 	buf[4] = 0x02 // ACL_USER, uid 0
 	buf[12] = 0x08
 	got := aclUsers(buf)
-	if len(got) != 1 || got[0] != "root" {
+	if len(got) != 1 || got[0] != "u:root ---" {
 		t.Fatalf("acl users: %q", got)
+	}
+	buf[6] = 6
+	buf[12], buf[14] = 0x10, 4
+	if got := aclUsers(buf); len(got) != 1 || got[0] != "u:root r--" {
+		t.Fatalf("masked ACL: %q", got)
 	}
 	if aclUsers(make([]byte, 4)) != nil {
 		t.Fatal("header only")
@@ -202,7 +207,8 @@ func TestScanFixture(t *testing.T) {
 	node("dev/hidraw9", 0o644)
 	node("bus/002/001", 0o444)
 
-	writeAttr(filepath.Join(sys, "2-2"), "busnum", "2\n") // no idVendor
+	writeAttr(filepath.Join(sys, "2-3"), "idVendor", "1234") // unplugged before idProduct
+	writeAttr(filepath.Join(sys, "2-2"), "busnum", "2\n")    // no idVendor
 	if err := os.MkdirAll(filepath.Join(sys, "1-1:1.0"), 0o755); err != nil {
 		t.Fatal(err)
 	}

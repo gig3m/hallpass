@@ -114,16 +114,18 @@ func Scan() ([]Device, error) {
 			continue
 		}
 		dir := filepath.Join(sysUSB, name)
-		vid := readAttr(dir, "idVendor")
-		if vid == "" {
+		vid := strings.ToLower(readAttr(dir, "idVendor"))
+		pid := strings.ToLower(readAttr(dir, "idProduct"))
+		// A disconnect between reads must never look like a vendor pass.
+		if !hexID.MatchString(vid) || !hexID.MatchString(pid) {
 			continue
 		}
 		bus, _ := strconv.Atoi(readAttr(dir, "busnum"))
 		dev, _ := strconv.Atoi(readAttr(dir, "devnum"))
 		d := Device{
 			SysName:      name,
-			Vendor:       strings.ToLower(vid),
-			Product:      strings.ToLower(readAttr(dir, "idProduct")),
+			Vendor:       vid,
+			Product:      pid,
 			Manufacturer: cleanText(readAttr(dir, "manufacturer"), 120),
 			Name:         cleanText(readAttr(dir, "product"), 120),
 			Serial:       cleanText(readAttr(dir, "serial"), 64),
@@ -160,7 +162,7 @@ func ownerOf(path string) string {
 	return fmt.Sprintf("%s:%s %04o", userName(st.Uid), groupName(st.Gid), st.Mode&0o777)
 }
 
-// ACLUsers returns the users named in a node's access ACL (the entries
+// ACLUsers returns named users and their effective permissions in a node's access ACL (the entries
 // logind adds for uaccess), read straight from the posix_acl_access xattr.
 func ACLUsers(path string) []string {
 	buf := make([]byte, 256)
@@ -173,6 +175,14 @@ func ACLUsers(path string) []string {
 
 // aclUsers parses the user entries of a posix_acl_access xattr value.
 func aclUsers(buf []byte) []string {
+	// The ACL mask limits every named user's effective permissions.
+	mask := byte(7)
+	for off := 4; off+8 <= len(buf); off += 8 {
+		if buf[off] == 0x10 && buf[off+1] == 0 { // ACL_MASK
+			mask = buf[off+2]
+			break
+		}
+	}
 	var out []string
 	for off := 4; off+8 <= len(buf); off += 8 {
 		tag := uint16(buf[off]) | uint16(buf[off+1])<<8
@@ -180,7 +190,8 @@ func aclUsers(buf []byte) []string {
 			continue
 		}
 		id := uint32(buf[off+4]) | uint32(buf[off+5])<<8 | uint32(buf[off+6])<<16 | uint32(buf[off+7])<<24
-		out = append(out, userName(id))
+		perm := os.FileMode(buf[off+2] & mask & 7)
+		out = append(out, "u:"+userName(id)+" "+perm.String()[7:])
 	}
 	return out
 }

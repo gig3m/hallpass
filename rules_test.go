@@ -262,3 +262,23 @@ func TestRuleRefStringAndIndex(t *testing.T) {
 		t.Fatalf("missing file: %+v", got)
 	}
 }
+
+func TestLongLineAndHidrawIndex(t *testing.T) {
+	e := Entry{Vendor: "1234", Product: "5678"}
+	data := strings.Repeat("#", 65536) + "\n" + Render([]Entry{e})
+	if got := parseEntries([]byte(data)); len(got) != 1 || got[0] != e {
+		t.Fatalf("lost entry after long line: %+v", got)
+	}
+	path := filepath.Join(t.TempDir(), "99-test.rules")
+	mustWrite(t, path, data)
+	idx := RuleIndex(scanRuleFile(path))
+	if refs := idx.For(Device{Vendor: e.Vendor, Product: e.Product}); len(refs) != 2 || !refs[1].Late() {
+		t.Fatalf("want both USB and hidraw warnings: %+v", refs)
+	}
+	if refs := idx.For(Device{Vendor: e.Vendor, Product: "0001"}); len(refs) != 0 {
+		t.Fatalf("wrong product: %+v", refs)
+	}
+	if got := cleanText("ab cd", 3); got != "ab" {
+		t.Fatalf("length cap: %q", got)
+	}
+}

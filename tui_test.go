@@ -628,6 +628,15 @@ func TestKeysAndMouse(t *testing.T) {
 		t.Fatalf("existing pass: %q", m.status)
 	}
 	m, _ = press(m, runeKey("v"))
+	if m.pw != nil || m.confirm == nil || !strings.Contains(m.View(), "allow whole vendor") {
+		t.Fatal("vendor pass requires confirmation before sudo")
+	}
+	m, _ = press(m, runeKey("n"))
+	if m.pw != nil || m.confirm != nil || m.status != "cancelled" {
+		t.Fatal("vendor pass cancellation")
+	}
+	m, _ = press(m, runeKey("v"))
+	m, _ = press(m, runeKey("y"))
 	if m.pw == nil || m.pw.entry.Product != "" {
 		t.Fatalf("vendor pass should be offered: %+v", m.pw)
 	}
@@ -1041,3 +1050,53 @@ func mustWrite(t *testing.T, path, body string) {
 type errString string
 
 func (e errString) Error() string { return string(e) }
+
+func TestReloadAfterConcurrentRevoke(t *testing.T) {
+	isolateHostUSB(t)
+	stubExec(t, "exit 0")
+	m := baseModel()
+	m.tab, m.w, m.h, m.cur[1] = 1, 120, 32, 1
+	m.entries = []Entry{{Vendor: "1234"}, {Vendor: "2222"}}
+	mustWrite(t, ManagedFile, Render(m.entries[:1]))
+	nm, _ := m.run(job{entry: m.entries[1]}, "")
+	m = nm.(model)
+	if m.cur[1] != 0 || !strings.Contains(m.View(), "1234") {
+		t.Fatalf("stale cursor: %v", m.cur)
+	}
+	m.tab = 0
+	m.view = []Device{{Vendor: "1234"}}
+	m.cur[0] = 0
+	m.entries = nil
+	m, _ = press(m, runeKey("a"))
+	if m.apply != nil || m.pw != nil || m.confirm != nil || !strings.Contains(m.status, "product ID") {
+		t.Fatalf("incomplete device: %s", m.status)
+	}
+}
+
+func TestConflictAndSeatRefresh(t *testing.T) {
+	isolateHostUSB(t)
+	t.Setenv("XDG_SESSION_ID", "1")
+	t.Setenv("XDG_SEAT", "seat0")
+	stubExec(t, `if [ "$1" = loginctl ]; then echo "$ACTIVE"; exit 0; fi
+if [ "$3" = true ]; then exit 0; fi
+echo "hallpass: rules changed since hallpass read it; reload and try again" >&2
+exit 3`)
+	m := newModel()
+	t.Setenv("ACTIVE", "yes")
+	m, _ = press(m, runeKey("r"))
+	if !m.seatActive {
+		t.Fatal("manual rescan missed seat change")
+	}
+	t.Setenv("ACTIVE", "no")
+	m.ticks = 9
+	nm, _ := m.Update(tickMsg{})
+	m = nm.(model)
+	if m.seatActive {
+		t.Fatal("periodic refresh missed seat change")
+	}
+	nm, _ = m.run(job{allow: true, entry: Entry{Vendor: "1234", Product: "abcd"}}, "")
+	m = waitApplyDone(t, nm.(model))
+	if m.pw != nil || !strings.Contains(m.status, "reload and try again") {
+		t.Fatalf("conflict incorrectly handled: %q %q", m.status, m.pwErr)
+	}
+}

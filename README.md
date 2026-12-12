@@ -102,7 +102,7 @@ hallpass --version
 | Key | |
 |---|---|
 | `a` | allow the selected device |
-| `v` | allow every product from its vendor |
+| `v` | confirm with `y` to allow all current and future products from its vendor |
 | `d` | revoke |
 | `H` | show or hide hubs |
 | `tab`, `1`, `2` | switch tabs |
@@ -136,7 +136,7 @@ A pass is a root-owned udev rule. It runs on every plug of a matching device. ha
 - Device strings are untrusted input. They are stripped before they reach a comment. Entries that are not four lowercase hex digits are not written.
 - sudo is used for the write, the reload, and the ACL strip. The TUI and `hallpass list` do their reading as you. Do not wrap the program in sudo.
 - Two copies cannot clobber a file that changed underneath them. The privileged step exits and tells you to reload.
-- Revoke uses `setfacl` and fails if `setfacl` is missing or cannot strip a node that is still there. Deleting the rules file by hand does not strip an ACL that is already on a connected device.
+- Revoke uses `setfacl` and fails if `setfacl` is missing or cannot strip a node that is still there. If a revoke fails after installation starts, hallpass tries to restore the original rules and retrigger the devices. Check the error before retrying. Deleting the rules file by hand does not strip an ACL that is already on a connected device.
 
 ## Uninstall
 

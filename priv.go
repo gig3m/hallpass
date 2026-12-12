@@ -21,7 +21,8 @@ var command = exec.Command
 // strips it from every node of every currently connected matching device,
 // found at apply time (not when the user pressed d), after the new rules are
 // loaded; the change event then re-adds it where another rule still grants.
-// A failure to strip a node that still exists fails the whole apply.
+// On revoke, keep the original file until settle succeeds. If a step fails,
+// restore it under the lock and replay events to restore overlapping grants.
 //
 // Each step prints an "@@ <step>" marker so the TUI can show progress.
 // $1 = staged file ("" to remove), $2 = target, $3 = user,
@@ -40,13 +41,55 @@ if [ -n "$strip" ] && ! command -v setfacl >/dev/null; then
   echo "hallpass: setfacl not found (install the acl package)" >&2
   exit 4
 fi
+replay() {
+  udevadm trigger --action=change --subsystem-match=usb --attr-match=idVendor="$vid" || failed=1
+  udevadm trigger --action=change --subsystem-match=hidraw || failed=1
+  udevadm settle --timeout=5 || failed=1
+}
+cleanup() {
+  rc=$?
+  trap - EXIT
+  if [ -n "$tmp" ]; then rm -f "$tmp" || :; fi
+  if [ -n "$backup" ]; then
+    if [ "$rc" -eq 0 ]; then
+      rm -f "$backup"
+    elif mv -fT "$backup" "$target"; then
+      failed=0
+      udevadm control --reload || failed=1
+      replay
+      if [ "$failed" -ne 0 ]; then
+        echo "hallpass: rules restored but device access may be stale; retry revoke" >&2
+      else
+        echo "hallpass: previous rules restored; retry revoke" >&2
+      fi
+    else
+      echo "hallpass: restore failed; original rules saved at $backup" >&2
+    fi
+  fi
+  exit "$rc"
+}
+tmp="" backup=""
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 echo "@@ install"
-if [ -n "$1" ]; then install -m 0644 "$1" "$target"; else rm -f "$target"; fi
+if [ -n "$strip" ]; then
+  vid=${strip%%:*} pid=${strip#*:}
+  tmp=$(mktemp "$target.backup.XXXXXX")
+  cp -p "$target" "$tmp"
+  backup=$tmp tmp=
+fi
+if [ -n "$1" ]; then
+  tmp=$(mktemp "$target.new.XXXXXX")
+  install -m 0644 "$1" "$tmp"
+  mv -fT "$tmp" "$target"
+  tmp=
+else
+  rm -f "$target"
+fi
 echo "@@ reload"
 udevadm control --reload
 if [ -n "$strip" ]; then
   echo "@@ strip"
-  vid=${strip%%:*} pid=${strip#*:}
   for d in /sys/bus/usb/devices/*; do
     v=$(cat "$d/idVendor" 2>/dev/null) || continue
     [ "$v" = "$vid" ] || continue

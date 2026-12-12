@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -174,5 +176,77 @@ func TestApplyCmd(t *testing.T) {
 	setGlobal(t, &ManagedFile, t.TempDir())
 	if _, _, err := ApplyCmd(Change{}, nil); err == nil {
 		t.Fatal("unreadable rules path should fail")
+	}
+}
+
+// Exercise the real shell control flow without sudo, physical devices or udev.
+func TestRevokeRecovery(t *testing.T) {
+	for _, failure := range []string{"reload", "strip", "trigger", "settle"} {
+		t.Run("fail-"+failure, func(t *testing.T) {
+			dir := t.TempDir()
+			target := dir + "/70-test.rules"
+			entries := []Entry{{Vendor: "1234", Product: "5678"}}
+			staged, remaining := "", ""
+			if failure == "strip" || failure == "settle" {
+				entries = append(entries, Entry{Vendor: "abcd"})
+				staged, remaining = dir+"/staged", Render(entries[1:])
+				mustWrite(t, staged, remaining)
+			}
+			old := Render(entries)
+			mustWrite(t, target, old)
+			for name, value := range map[string]string{"idVendor": "1234", "idProduct": "5678", "busnum": "1", "devnum": "2", "1-1:1.0/hid/hidraw/hidraw0/dev": "x"} {
+				mustWrite(t, dir+"/sys/1-1/"+name, value)
+			}
+			mustWrite(t, dir+"/dev/bus/usb/001/002", "")
+			mustWrite(t, dir+"/dev/hidraw0", "")
+			script := strings.NewReplacer(
+				"/run/hallpass.lock", "./lock",
+				"/sys/bus/usb/devices", "./sys",
+				"/dev/bus/usb", "./dev/bus/usb",
+				"/dev/${h##*/}", "./dev/${h##*/}",
+			).Replace(applyScript)
+			script = `udevadm() {
+  echo "$*"
+  if ! grep -q "1234:5678" "$target" 2>/dev/null; then
+    case "$1:$FAIL" in control:reload|trigger:trigger|settle:settle) return 1 ;; esac
+  fi
+  return 0
+}
+setfacl() {
+  echo "strip $3"
+  case "$3:$FAIL" in */hidraw0:strip) return 1 ;; esac
+  return 0
+}
+` + script
+			sum := sha256.Sum256([]byte(old))
+			run := func(fail string) (string, error) {
+				cmd := exec.Command("sh", "-c", script, "hallpass", staged, target, "test", "1234:5678", hex.EncodeToString(sum[:]), "1234")
+				cmd.Dir = dir
+				cmd.Env = append(os.Environ(), "FAIL="+fail)
+				out, err := cmd.CombinedOutput()
+				return string(out), err
+			}
+			out, err := run(failure)
+			if err == nil || !strings.Contains(out, "previous rules restored") || !strings.Contains(out, "--subsystem-match=hidraw") || !strings.Contains(out, "--subsystem-match=usb --attr-match=idVendor=1234") {
+				t.Fatalf("rollback: %v %s", err, out)
+			}
+			if b, err := os.ReadFile(target); err != nil || string(b) != old {
+				t.Fatalf("restore: %v %q", err, b)
+			}
+			out, err = run("")
+			if err != nil || !strings.Contains(out, "@@ done") || !strings.Contains(out, "strip ./dev/hidraw0") {
+				t.Fatalf("retry: %v %s", err, out)
+			}
+			if staged != "" {
+				if b, err := os.ReadFile(target); err != nil || string(b) != remaining {
+					t.Fatalf("remaining grants: %v %q", err, b)
+				}
+			} else if _, err := os.Stat(target); !os.IsNotExist(err) {
+				t.Fatal("last grant still on disk")
+			}
+			if files, _ := filepath.Glob(target + ".*"); len(files) > 0 {
+				t.Fatalf("staging files left behind: %v", files)
+			}
+		})
 	}
 }

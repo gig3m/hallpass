@@ -248,6 +248,7 @@ func (m *model) reloadRules() {
 	m.idx = LoadRuleIndex()
 	m.entries, m.loadErr = LoadEntries()
 	sortEntries(m.entries)
+	m.clamp()
 }
 
 func sortEntries(e []Entry) {
@@ -378,6 +379,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.apply == nil {
 			m.rescan()
 			if m.ticks%10 == 0 {
+				m.seat, m.seatActive = Seat()
 				m.sudoCached = SudoReady()
 			}
 		}
@@ -495,7 +497,11 @@ func (m model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if key == "y" {
 			return m.start(j)
 		}
-		m.setStatus("kept "+j.entry.Match(), cDim)
+		if j.allow {
+			m.setStatus("cancelled", cDim)
+		} else {
+			m.setStatus("kept "+j.entry.Match(), cDim)
+		}
 		return m, nil
 	}
 
@@ -531,6 +537,7 @@ func (m model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setStatus("hubs hidden", cDim)
 		}
 	case "r":
+		m.seat, m.seatActive = Seat()
 		m.reloadRules()
 		m.rescan()
 		m.sudoCached = SudoReady()
@@ -548,8 +555,16 @@ func (m model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setStatus(fmt.Sprintf("%s already has a pass (%s)", d.ID(), e.Match()), cDim)
 			break
 		}
-		e := NewEntry(d, vendor)
-		return m.start(job{allow: true, entry: e})
+		if !vendor && !hexID.MatchString(d.Product) {
+			m.setStatus("missing or invalid product ID, rescan first", cBad)
+			break
+		}
+		j := job{allow: true, entry: NewEntry(d, vendor)}
+		if vendor {
+			m.confirm = &j
+			break
+		}
+		return m.start(j)
 	case "d", "x", "delete":
 		var e Entry
 		var ok bool
@@ -640,7 +655,8 @@ func (m model) run(j job, password string) (tea.Model, tea.Cmd) {
 		time.Sleep(250 * time.Millisecond) // logind applies the ACL just after settle
 		if err != nil {
 			msg := strings.TrimSpace(stderr.String())
-			auth := strings.Contains(msg, "incorrect password") || strings.Contains(msg, "password is required") || strings.Contains(msg, "try again")
+			auth := cmd.ProcessState.ExitCode() == 1 && (strings.Contains(msg, "incorrect password") ||
+				strings.Contains(msg, "password is required") || strings.Contains(msg, "sudo: try again"))
 			if msg == "" {
 				msg = err.Error()
 			}
@@ -675,6 +691,9 @@ func (m model) finish(r applyDoneMsg) (tea.Model, tea.Cmd) {
 		if r.auth {
 			j := r.job
 			m.pw, m.pwErr = &j, "sudo: incorrect password"
+			if strings.Contains(r.err.Error(), "password is required") {
+				m.pwErr = "sudo: a password is required"
+			}
 			return m, nil
 		}
 		m.setStatus(fmt.Sprintf("%s %s failed: %v", verb(r.job), e.Match(), r.err), cBad)
@@ -953,7 +972,7 @@ func (m model) passCard(w, h int) []string {
 	}
 	owner := d.Owner
 	if users := ACLUsers(d.Devnode); len(users) > 0 {
-		owner += "  + acl u:" + strings.Join(users, ",") + " rw-"
+		owner += "  + acl " + strings.Join(users, ", ")
 	}
 	out = append(out, sDim.Render("  "+owner))
 	if d.Serial != "" {
@@ -1229,6 +1248,14 @@ func modal(title string, c lipgloss.Color, w int, body []string) []string {
 
 func (m model) viewConfirm() []string {
 	j := m.confirm
+	if j.allow {
+		return modal("allow whole vendor", cWarn, 60, []string{
+			sBold.Render(j.entry.Match() + "  " + j.entry.Label),
+			"All products from this vendor, now and in the future.",
+			"",
+			chip("y") + " allow all   " + chip("n") + " cancel",
+		})
+	}
 	impact := "nothing connected uses it"
 	if n := m.plugged(j.entry); n == 1 {
 		impact = "1 connected device loses access right away"

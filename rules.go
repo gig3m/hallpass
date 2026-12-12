@@ -87,7 +87,7 @@ func cleanText(s string, max int) string {
 			space = b.Len() > 0
 			continue
 		}
-		if n >= max {
+		if n >= max || (space && n+1 >= max) {
 			break
 		}
 		if space {
@@ -144,9 +144,9 @@ func loadEntriesFrom(path string) ([]Entry, string, error) {
 
 func parseEntries(data []byte) []Entry {
 	var out []Entry
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	for sc.Scan() {
-		m := headerRe.FindStringSubmatch(sc.Text())
+	// The whole file is already in memory. Never truncate at a scanner token limit.
+	for line := range bytes.Lines(data) {
+		m := headerRe.FindStringSubmatch(string(bytes.TrimRight(line, "\r\n")))
 		if m == nil {
 			continue
 		}
@@ -308,7 +308,7 @@ func scanRuleFile(path string) []ruleLine {
 		cur.WriteString(text)
 		line := strings.TrimSpace(cur.String())
 		cur.Reset()
-		if line == "" || line[0] == '#' || !strings.Contains(line, "idVendor") {
+		if line == "" || line[0] == '#' || !vidRe.MatchString(line) {
 			continue
 		}
 		if strings.Contains(line, `"uaccess"`) || modeRe.MatchString(line) || groupRe.MatchString(line) {
